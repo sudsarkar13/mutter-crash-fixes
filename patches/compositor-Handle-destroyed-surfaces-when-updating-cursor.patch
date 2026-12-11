@@ -1,0 +1,38 @@
+From: Carlos Garnacho <carlosg@gnome.org>
+Date: Tue, 19 May 2026 19:16:35 +0200
+Subject: compositor: Handle destroyed surfaces when updating cursor
+
+The MetaWaylandSurface may have been already disposed and cleared
+from the related MetaSurfaceActorWayland, triggering a NULL pointer
+dereference.
+
+Origin: upstream, https://gitlab.gnome.org/GNOME/mutter/-/commit/666b52b16ec5ad06f7798513ee0552004f5b0ac0
+Bug: https://gitlab.gnome.org/GNOME/mutter/-/work_items/4814
+Bug-Ubuntu: https://bugs.launchpad.net/bugs/2153399
+---
+--- a/src/compositor/meta-surface-actor-wayland.c
++++ b/src/compositor/meta-surface-actor-wayland.c
+@@ -257,12 +257,18 @@ meta_surface_actor_wayland_get_cursor_for_sprite (ClutterActor  *actor,
+                                                   ClutterSprite *sprite)
+ {
+   MetaSurfaceActorWayland *self = META_SURFACE_ACTOR_WAYLAND (actor);
+-  MetaWaylandSurface *surface = meta_surface_actor_wayland_get_surface (self);
+-  MetaWaylandCompositor *wayland_compositor =
+-    meta_wayland_surface_get_compositor (surface);
+-  ClutterCursor *cursor;
++  MetaWaylandSurface *surface;
++  MetaWaylandCompositor *wayland_compositor = NULL;
++  ClutterCursor *cursor = NULL;
++
++  surface = meta_surface_actor_wayland_get_surface (self);
++
++  if (surface)
++    wayland_compositor = meta_wayland_surface_get_compositor (surface);
++
++  if (wayland_compositor)
++    cursor = meta_wayland_compositor_get_cursor (wayland_compositor, sprite);
+ 
+-  cursor = meta_wayland_compositor_get_cursor (wayland_compositor, sprite);
+   if (!cursor)
+     return NULL;
+ 

@@ -1,0 +1,119 @@
+Subject: clutter/gesture: Don't crash if disabled while recognizing
+
+If a signal handler disables a gesture while its state is being changed,
+the gesture moves back to WAITING. We then try to cancel it and hit
+
+  clutter-gesture.c:set_state: assertion failed:
+  (new_state == CLUTTER_GESTURE_STATE_POSSIBLE)
+
+which takes down gnome-shell. Cancelling a WAITING gesture is a no-op,
+and don't carry on if ::may-recognize handlers already cancelled us.
+---
+--- a/clutter/clutter/clutter-gesture.c
++++ b/clutter/clutter/clutter-gesture.c
+@@ -538,6 +538,13 @@
+       return;
+     }
+ 
++  /* A signal handler can disable the gesture while we're still handling it,
++   * which moves it back to WAITING. There's nothing left to cancel then.
++   */
++  if (priv->state == CLUTTER_GESTURE_STATE_WAITING &&
++      new_state == CLUTTER_GESTURE_STATE_CANCELLED)
++    return;
++
+   switch (priv->state)
+     {
+     case CLUTTER_GESTURE_STATE_WAITING:
+@@ -591,7 +598,13 @@
+       if (new_state == CLUTTER_GESTURE_STATE_RECOGNIZING ||
+           new_state == CLUTTER_GESTURE_STATE_COMPLETED)
+         {
+-          if (!gesture_may_start (self))
++          gboolean may_start = gesture_may_start (self);
++
++          /* ::may-recognize handlers might have cancelled us already */
++          if (priv->state != CLUTTER_GESTURE_STATE_POSSIBLE)
++            return;
++
++          if (!may_start)
+             {
+               set_state_authoritative (self, CLUTTER_GESTURE_STATE_CANCELLED);
+               return;
+--- a/src/tests/clutter/conform/gesture.c
++++ b/src/tests/clutter/conform/gesture.c
+@@ -306,6 +306,66 @@
+   g_signal_handlers_disconnect_by_func (stage, on_after_update, &was_updated);
+ }
+ 
++static gboolean
++disable_on_may_recognize (ClutterGesture *gesture,
++                          gpointer        may_recognize)
++{
++  clutter_actor_meta_set_enabled (CLUTTER_ACTOR_META (gesture), FALSE);
++
++  return GPOINTER_TO_INT (may_recognize);
++}
++
++static void
++check_disabled_on_may_recognize (gboolean may_recognize)
++{
++  ClutterActor *stage = clutter_test_get_stage ();
++  ClutterSeat *seat = clutter_test_get_default_seat ();
++  g_autoptr (ClutterVirtualInputDevice) virtual_pointer = NULL;
++  int64_t now_us;
++  ClutterGesture *gesture = CLUTTER_GESTURE (g_object_new (TEST_TYPE_GESTURE, NULL));
++  gboolean was_updated;
++
++  virtual_pointer = clutter_seat_create_virtual_device (seat, CLUTTER_POINTER_DEVICE);
++  now_us = g_get_monotonic_time ();
++
++  clutter_actor_add_action (stage, CLUTTER_ACTION (gesture));
++
++  g_signal_connect (stage, "after-update", G_CALLBACK (on_after_update),
++                    &was_updated);
++
++  clutter_actor_show (stage);
++
++  clutter_virtual_input_device_notify_absolute_motion (virtual_pointer, now_us, 15, 15);
++  clutter_virtual_input_device_notify_button (virtual_pointer, now_us,
++                                              CLUTTER_BUTTON_PRIMARY,
++                                              CLUTTER_BUTTON_STATE_PRESSED);
++  wait_stage_updated (&was_updated);
++  g_assert_true (clutter_gesture_get_state (gesture) == CLUTTER_GESTURE_STATE_POSSIBLE);
++
++  g_signal_connect (gesture, "may-recognize",
++                    G_CALLBACK (disable_on_may_recognize),
++                    GINT_TO_POINTER (may_recognize));
++
++  clutter_gesture_set_state (gesture, CLUTTER_GESTURE_STATE_RECOGNIZING);
++  g_assert_true (clutter_gesture_get_state (gesture) == CLUTTER_GESTURE_STATE_WAITING);
++  g_assert_cmpint (clutter_gesture_get_n_points (gesture), ==, 0);
++
++  clutter_virtual_input_device_notify_button (virtual_pointer, now_us,
++                                              CLUTTER_BUTTON_PRIMARY,
++                                              CLUTTER_BUTTON_STATE_RELEASED);
++  wait_stage_updated (&was_updated);
++
++  clutter_actor_remove_action (stage, CLUTTER_ACTION (gesture));
++  g_signal_handlers_disconnect_by_func (stage, on_after_update, &was_updated);
++}
++
++static void
++gesture_state_machine_disabled_on_may_recognize (void)
++{
++  check_disabled_on_may_recognize (FALSE);
++  check_disabled_on_may_recognize (TRUE);
++}
++
+ static void
+ gesture_multiple_mouse_buttons (void)
+ {
+@@ -568,6 +628,7 @@
+   CLUTTER_TEST_UNIT ("/gesture/state-machine-move-to-waiting", gesture_state_machine_move_to_waiting);
+   CLUTTER_TEST_UNIT ("/gesture/state-machine-move-to-cancelled-while-possible", gesture_state_machine_move_to_cancelled_while_possible);
+   CLUTTER_TEST_UNIT ("/gesture/state-machine-move-to-cancelled-on-sequence-cancel", gesture_state_machine_move_to_cancelled_on_sequence_cancel);
++  CLUTTER_TEST_UNIT ("/gesture/state-machine-disabled-on-may-recognize", gesture_state_machine_disabled_on_may_recognize);
+   CLUTTER_TEST_UNIT ("/gesture/multiple-mouse-buttons", gesture_multiple_mouse_buttons);
+   CLUTTER_TEST_UNIT ("/gesture/event-order", gesture_event_order);
+   CLUTTER_TEST_UNIT ("/gesture/event-order-2", gesture_event_order_2);
